@@ -1,3 +1,32 @@
+# shakespeare-deploy
+
+A fork of npanel that opens a gateway to the public: public accounts, their
+limits, and the claims for names carried over from Picohost. Read
+[docs/public.md](docs/public.md) first.
+
+## Keeping the fork a fork
+
+npanel is upstream (`git remote upstream`), and this fork is rebased onto its
+`main`, so keep the diff small and in places upstream doesn't touch:
+
+- Fork code goes in `src/public.rs` (rules, no HTTP) and `src/api/public.rs`
+  (routes, enrollment, the `Member` extractor). `src/api.rs` only calls into
+  them: a few lines in `router`, `authenticate`, `create_host` and
+  `update_host`, and `Member` in place of `AuthUser` on the handlers public
+  accounts may use.
+- Migrations are named `shakespeare_NNN_…` and go after upstream's, so the two
+  lists never claim the same name.
+- Docs for the fork go in `docs/public.md`, not npanel's own docs.
+- A route public accounts may use goes in `ROUTES` in `src/api/public.rs` and
+  takes `Member`. Every other route stays closed to them; never invert that.
+- Anything that's useful to npanel without the public gateway, such as a fix
+  or a scaling change, goes upstream first, then comes here by rebase.
+
+There are no releases or nsite here: build with `contrib/release/build.sh` and
+deploy the binary.
+
+---
+
 # npanel
 
 A self-hostable nsite gateway with a team dashboard. Staff map hostnames to
@@ -50,6 +79,8 @@ src/
   dashboard.rs          serving the built SPA, from disk or compiled in
   auth.rs               NIP-98
   api.rs                the JSON API
+  api/public.rs         the fork's routes: /available, claims, enrollment
+  public.rs             the fork's rules: public names, reserved labels, limits
   dns.rs                what staff should point a hostname at
   tor.rs                onion services, on Tor built in (Arti)
   tunnel/               tunnels: `npanel tunnel`, and serving a hostname through one

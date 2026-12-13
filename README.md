@@ -1,3 +1,15 @@
+# shakespeare-deploy
+
+npanel, opened to the public: the gateway behind shakespeare.wtf and
+shakespeare.to, where the Shakespeare app deploys people's sites. It's a fork
+of [npanel](https://gitworkshop.dev/soapbox.pub/npanel) that adds public
+accounts, which strangers enroll in by signing a request and which can only
+hold sites, and the claims that let people take back names carried over from
+Picohost. See [docs/public.md](docs/public.md). Everything below is npanel's
+own README, and true of this fork too.
+
+---
+
 # npanel
 
 A self-hostable gateway for
