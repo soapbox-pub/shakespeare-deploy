@@ -4,7 +4,7 @@ import { useApi } from '@/hooks/useApi';
 import { useCurrentUser } from '@/hooks/useCurrentUser';
 import { useServer } from '@/hooks/useServer';
 import { fetchInstance, fetchSites } from '@/lib/api';
-import type { HostPatch, HostsPage, Settings, TunnelPatch } from '@/lib/api-types';
+import type { HostPatch, HostsPage, Role, Settings, TunnelPatch } from '@/lib/api-types';
 
 /** Poll while a deploy could be in progress, so progress bars actually move. */
 const LIVE_INTERVAL = 5000;
@@ -24,6 +24,15 @@ export function useMe() {
     enabled: !!api,
     retry: false,
   });
+}
+
+/**
+ * Whether this is a public account, which holds sites and nothing more: no
+ * analytics, error tracking, link previews, NIP-05 names or variables. Pages
+ * leave those out rather than ask the server for what it will refuse.
+ */
+export function useIsPublic(): boolean {
+  return useMe().data?.role === 'public';
 }
 
 /**
@@ -406,7 +415,7 @@ export function useCreateUser() {
   const invalidate = useInvalidate();
 
   return useMutation({
-    mutationFn: (input: { pubkey: string; role: 'admin' | 'staff' }) => api!.createUser(input),
+    mutationFn: (input: { pubkey: string; role: Role }) => api!.createUser(input),
     onSuccess: invalidate,
   });
 }
@@ -416,7 +425,7 @@ export function useUpdateUser() {
   const invalidate = useInvalidate();
 
   return useMutation({
-    mutationFn: (input: { pubkey: string; role: 'admin' | 'staff' }) =>
+    mutationFn: (input: { pubkey: string; role: Role }) =>
       api!.updateUser(input.pubkey, input.role),
     onSuccess: invalidate,
   });

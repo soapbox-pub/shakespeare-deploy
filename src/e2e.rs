@@ -164,8 +164,13 @@ impl Gateway {
 
     /// A signed API call as the admin.
     async fn api(&self, method: &str, path: &str, body: Option<serde_json::Value>) -> (StatusCode, serde_json::Value) {
+        self.api_as(ADMIN, method, path, body).await
+    }
+
+    /// A signed API call as whoever holds `secret`.
+    async fn api_as(&self, secret: &str, method: &str, path: &str, body: Option<serde_json::Value>) -> (StatusCode, serde_json::Value) {
         let raw = body.map(|b| b.to_string());
-        let auth = sign_nip98(ADMIN, method, &format!("https://panel.example.com{path}"), raw.as_deref().map(str::as_bytes), crate::util::now());
+        let auth = sign_nip98(secret, method, &format!("https://panel.example.com{path}"), raw.as_deref().map(str::as_bytes), crate::util::now());
         let (status, _, bytes) = self.request(method, "panel.example.com", path, &[("authorization", &auth)], raw.as_deref()).await;
         (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
     }
@@ -1453,5 +1458,156 @@ async fn a_tunnel_holds_hundreds_of_websockets_on_one_connection() {
 
     running.abort();
     shutdown.cancel();
+    gw.stop().await;
+}
+
+/// shakespeare-deploy's public gateway, as a stranger meets it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_gateway_open_to_the_public() {
+    const STRANGER: &str = "000000000000000000000000000000000000000000000000000000000000000b";
+    const NEIGHBOUR: &str = "000000000000000000000000000000000000000000000000000000000000000c";
+    let nostr = Arc::new(FakeNostr { manifests: Mutex::new(Vec::new()), server: blossom(HashMap::new()).await });
+    let gw = gateway(nostr).await;
+    let stranger = crate::nostr::event::public_key(STRANGER);
+    let npub = |secret: &str| crate::nostr::nip19::npub_encode(&crate::nostr::event::public_key(secret));
+    let site = |name: &str| serde_json::json!({ "hostname": name, "address": npub(STRANGER) });
+
+    // Closed by default: a signature is not an account.
+    let (status, _) = gw.api_as(STRANGER, "GET", "/api/me", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = gw.api("PUT", "/api/settings", Some(serde_json::json!({ "public_registration": true }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "not without domains to share: empty means any domain at all");
+    assert!(body["error"].as_str().unwrap().contains("Allowed domains"));
+    let (status, _) = gw.api("PUT", "/api/settings", Some(serde_json::json!({ "allowed_host_suffixes": ["shakespeare.wtf", "example.com"], "public_registration": true }))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // Open: the first signed request enrols them.
+    let (status, me) = gw.api_as(STRANGER, "GET", "/api/me", None).await;
+    assert_eq!((status, me["role"].as_str()), (StatusCode::OK, Some("public")));
+
+    // One label under a shared domain, and nothing reserved.
+    let (status, body) = gw.api_as(STRANGER, "POST", "/api/hosts", Some(site("MySite.shakespeare.wtf"))).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    for (name, error) in [
+        ("a.b.shakespeare.wtf", "one level deep"),
+        ("www.shakespeare.wtf", "reserved"),
+        ("shakespeare.wtf", "Choose a name under"),
+        ("elsewhere.org", "outside the domains"),
+    ] {
+        let (status, body) = gw.api_as(STRANGER, "POST", "/api/hosts", Some(site(name))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{name}");
+        assert!(body["error"].as_str().unwrap().contains(error), "{name}: {body}");
+    }
+    let (status, _) = gw.api_as(STRANGER, "POST", "/api/hosts", Some(serde_json::json!({ "hostname": "x.shakespeare.wtf", "address": npub(STRANGER), "analytics": true }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "analytics are the operator's to spend");
+    let (status, _) = gw.api_as(STRANGER, "PATCH", "/api/hosts/mysite.shakespeare.wtf", Some(serde_json::json!({ "link_previews": true }))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = gw.api_as(STRANGER, "PATCH", "/api/hosts/mysite.shakespeare.wtf", Some(serde_json::json!({ "spa": true, "hostname": "renamed.shakespeare.wtf" }))).await;
+    assert_eq!((status, body["host"]["hostname"].as_str()), (StatusCode::OK, Some("renamed.shakespeare.wtf")));
+
+    // Everything that isn't holding a site is closed to them, whether or
+    // not its handler asks who is calling.
+    let (status, _) = gw.api("POST", "/api/hosts", Some(serde_json::json!({ "hostname": "staff.example.com", "address": npub(ADMIN) }))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    for (method, path) in [
+        ("GET", "/api/dns"),
+        ("GET", "/api/users"),
+        ("GET", "/api/settings"),
+        ("GET", "/api/status"),
+        ("GET", "/api/storage"),
+        ("GET", "/api/audit-log"),
+        ("GET", "/api/tunnels"),
+        ("GET", "/api/stats/sparklines"),
+        ("GET", "/api/errors/summary"),
+        ("GET", "/api/link-previews"),
+        ("PUT", "/api/hosts/renamed.shakespeare.wtf/nip05/alice"),
+        ("PUT", "/api/hosts/renamed.shakespeare.wtf/env/API_URL"),
+        ("GET", "/api/hosts/renamed.shakespeare.wtf/env"),
+        ("GET", "/api/hosts/renamed.shakespeare.wtf/grants"),
+        ("GET", "/api/hosts/renamed.shakespeare.wtf/issues"),
+        ("GET", "/api/hosts/renamed.shakespeare.wtf/stats/current-visitors"),
+        ("GET", "/api/hosts/staff.example.com"),
+    ] {
+        let (status, _) = gw.api_as(STRANGER, method, path, Some(serde_json::json!({}))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+    }
+
+    // Whether a name is free, for anyone; and whose, for whoever signs.
+    let available = async |name: &str, secret: Option<&str>| {
+        let path = format!("/api/hosts/{name}/available");
+        let auth = secret.map(|secret| sign_nip98(secret, "GET", &format!("https://panel.example.com{path}"), None, crate::util::now()));
+        let headers: Vec<(&str, &str)> = auth.iter().map(|a| ("authorization", a.as_str())).collect();
+        let (_, _, body) = gw.request("GET", "panel.example.com", &path, &headers, None).await;
+        serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+    };
+    assert_eq!(available("free.shakespeare.wtf", None).await["available"], true);
+    assert_eq!(available("renamed.shakespeare.wtf", None).await["reason"], "taken");
+    assert_eq!(available("renamed.shakespeare.wtf", Some(STRANGER)).await["reason"], "mine");
+    assert_eq!(available("renamed.shakespeare.wtf", Some(NEIGHBOUR)).await["reason"], "taken");
+    assert_eq!(available("www.shakespeare.wtf", None).await["reason"], "invalid");
+
+    // A name carried over from the service this gateway replaced, served out
+    // of the archive's key until its owner takes it back.
+    let (status, _) = gw.api("POST", "/api/hosts", Some(serde_json::json!({ "hostname": "old.shakespeare.wtf", "address": npub(ADMIN) }))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    gw.db
+        .with(|conn| {
+            conn.execute("INSERT INTO legacy_claims (hostname, owner_pubkey, source, created_at) VALUES ('old.shakespeare.wtf', ?, 'picohost', 1)", [&stranger])?;
+            conn.execute("INSERT INTO legacy_claims (hostname, owner_pubkey, source, created_at) VALUES ('lost.shakespeare.wtf', ?, 'picohost', 1)", [&stranger])?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(available("old.shakespeare.wtf", Some(STRANGER)).await["reason"], "waiting");
+    assert_eq!(available("old.shakespeare.wtf", Some(NEIGHBOUR)).await["reason"], "taken");
+    let (status, body) = gw.api_as(STRANGER, "POST", "/api/hosts", Some(site("lost.shakespeare.wtf"))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body["error"].as_str().unwrap().contains("held for you"));
+    let (status, body) = gw.api_as(NEIGHBOUR, "POST", "/api/hosts", Some(site("lost.shakespeare.wtf"))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body["error"].as_str().unwrap().contains("whoever published it before"));
+
+    let (_, summary) = gw.api_as(STRANGER, "GET", "/api/claims?summary=1", None).await;
+    assert_eq!((summary["waiting"].as_i64(), summary["taken"].as_i64()), (Some(2), Some(0)));
+    let (_, list) = gw.api_as(STRANGER, "GET", "/api/claims", None).await;
+    let claims = list["claims"].as_array().unwrap();
+    assert_eq!(claims.iter().map(|c| c["hostname"].as_str().unwrap()).collect::<Vec<_>>(), ["lost.shakespeare.wtf", "old.shakespeare.wtf"]);
+    assert_eq!((claims[0]["live"].as_bool(), claims[1]["live"].as_bool(), claims[1]["mine"].as_bool()), (Some(false), Some(true), Some(false)));
+    let (_, theirs) = gw.api_as(NEIGHBOUR, "GET", "/api/claims", None).await;
+    assert_eq!(theirs["claims"].as_array().map(Vec::len), Some(0), "only ever the caller's own");
+
+    let claim = serde_json::json!({ "address": npub(STRANGER) });
+    let (status, _) = gw.api_as(NEIGHBOUR, "POST", "/api/claims/old.shakespeare.wtf", Some(claim.clone())).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "somebody else's is answered as if there were none");
+    let (status, body) = gw.api_as(STRANGER, "POST", "/api/claims/old.shakespeare.wtf", Some(claim.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["host"]["address"], format!("15128:{stranger}:"));
+    let (status, _) = gw.api_as(STRANGER, "PATCH", "/api/hosts/old.shakespeare.wtf", Some(serde_json::json!({ "spa": true }))).await;
+    assert_eq!(status, StatusCode::OK, "claiming a name grants it");
+    let (_, summary) = gw.api_as(STRANGER, "GET", "/api/claims?summary=1", None).await;
+    assert_eq!((summary["waiting"].as_i64(), summary["taken"].as_i64()), (Some(1), Some(1)));
+
+    let (status, _) = gw.api_as(STRANGER, "DELETE", "/api/claims/lost.shakespeare.wtf", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(available("lost.shakespeare.wtf", None).await["available"], true, "given up, it's anybody's");
+
+    // A quota, which claimed names don't count against.
+    let (status, _) = gw.api("PUT", "/api/settings", Some(serde_json::json!({ "public_host_quota": 1 }))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = gw.api_as(STRANGER, "POST", "/api/hosts", Some(site("another.shakespeare.wtf"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(body["error"].as_str().unwrap().contains("which is the limit"));
+    let (status, _) = gw.api_as(STRANGER, "DELETE", "/api/hosts/renamed.shakespeare.wtf", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = gw.api_as(STRANGER, "POST", "/api/hosts", Some(site("another.shakespeare.wtf"))).await;
+    assert_eq!(status, StatusCode::CREATED, "deleting one frees its place");
+
+    // Closing registration again closes it to newcomers only.
+    let (status, _) = gw.api("PUT", "/api/settings", Some(serde_json::json!({ "public_registration": false }))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = gw.api_as("000000000000000000000000000000000000000000000000000000000000000d", "GET", "/api/me", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = gw.api_as(STRANGER, "GET", "/api/me", None).await;
+    assert_eq!(status, StatusCode::OK);
+
     gw.stop().await;
 }

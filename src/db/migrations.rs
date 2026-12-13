@@ -392,4 +392,36 @@ pub const MIGRATIONS: &[(&str, &[&str])] = &[
             r#"DELETE FROM settings WHERE key = 'link_preview_crawler_pattern' AND value = json_quote('googlebot|bingbot|yandex|baiduspider|duckduckbot|applebot|twitterbot|discordbot|facebookexternalhit|facebookcatalog|meta-externalagent|linkedinbot|slackbot|slack-imgproxy|telegrambot|whatsapp|embedly|iframely|quora link preview|showyoubot|outbrain|pinterest|vkshare|redditbot|skypeuripreview|mastodon|pleroma|akkoma|misskey|rocket\.chat|cardyb|w3c_validator|rogerbot')"#,
         ],
     ),
+    // shakespeare-deploy's own, named apart from upstream's so the two lists
+    // never claim the same name. Written to apply both to a fresh database and
+    // to one migrated from the TypeScript fork, which already has the role and
+    // the table.
+    (
+        "shakespeare_001_public_accounts",
+        &[
+            // The role is spelled out in a CHECK constraint, and SQLite can
+            // only widen one by copying the table. Nothing holds a foreign key
+            // into `users`.
+            r#"CREATE TABLE users_new (
+        pubkey TEXT PRIMARY KEY,
+        role TEXT NOT NULL CHECK (role IN ('admin', 'staff', 'public')),
+        added_by TEXT,
+        created_at INTEGER NOT NULL
+      )"#,
+            r#"INSERT INTO users_new SELECT pubkey, role, added_by, created_at FROM users"#,
+            r#"DROP TABLE users"#,
+            r#"ALTER TABLE users_new RENAME TO users"#,
+            // Who held a name on whatever this gateway replaced. Not keyed to
+            // `hosts`: the claim is older than any host row and outlives it.
+            r#"CREATE TABLE IF NOT EXISTS legacy_claims (
+        hostname TEXT PRIMARY KEY,
+        owner_pubkey TEXT NOT NULL,
+        source TEXT NOT NULL,
+        claimed_at INTEGER,
+        claimed_by TEXT,
+        created_at INTEGER NOT NULL
+      )"#,
+            r#"CREATE INDEX IF NOT EXISTS legacy_claims_owner_idx ON legacy_claims (owner_pubkey, claimed_at)"#,
+        ],
+    ),
 ];

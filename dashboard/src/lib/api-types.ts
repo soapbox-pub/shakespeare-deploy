@@ -172,7 +172,7 @@ export interface EnvVariable {
 export interface NpanelUser {
   pubkey: string;
   npub: string;
-  role: 'admin' | 'staff';
+  role: Role;
   added_by: string | null;
   created_at: number;
   hostnames: string[];
@@ -201,6 +201,12 @@ export interface Settings {
   deploy_attempts: number;
   resync_interval: number;
   max_subscription_relays: number;
+  public_registration: boolean;
+  public_host_quota: number;
+  public_host_limit_per_pubkey: number;
+  public_host_limit_total: number;
+  registration_limit_total: number;
+  reserved_labels: string[];
   /** Ready versions kept per site by the daily prune, or 0 for every one. */
   keep_versions: number;
   dns_targets: string[];
@@ -303,10 +309,16 @@ export interface AuditEntry {
   created_at: number;
 }
 
+/**
+ * What a user may do. A public account enrolled itself, on a gateway open to
+ * the public, and may only hold sites (see `src/public.rs`).
+ */
+export type Role = 'admin' | 'staff' | 'public';
+
 export interface Me {
   pubkey: string;
   npub: string;
-  role: 'admin' | 'staff';
+  role: Role;
 }
 
 export interface ServerStatus {

@@ -81,6 +81,12 @@ const SETTINGS: Record<string, { label: string; format?: (value: unknown) => str
   deploy_attempts: { label: 'Attempts before giving up' },
   resync_interval: { label: 'Check relays every', format: (value) => `${value} seconds` },
   max_subscription_relays: { label: 'Relays watched at most' },
+  public_registration: { label: 'Open to the public' },
+  public_host_quota: { label: 'Sites per public account' },
+  public_host_limit_per_pubkey: { label: 'New sites per public account an hour' },
+  public_host_limit_total: { label: 'New public sites an hour' },
+  registration_limit_total: { label: 'New public accounts an hour' },
+  reserved_labels: { label: 'Reserved names' },
   dns_targets: { label: 'DNS target' },
   allowed_host_suffixes: { label: 'Allowed domains' },
   tls_check_limit_per_host: { label: 'Certificates per domain', format: (value) => `${value} an hour` },
@@ -103,7 +109,7 @@ const SETTINGS: Record<string, { label: string; format?: (value: unknown) => str
   tunnel_max_connections: { label: 'Connections per tunnel' },
 };
 
-const ROLES: Record<string, string> = { admin: 'Admin', staff: 'Staff' };
+const ROLES: Record<string, string> = { admin: 'Admin', staff: 'Staff', public: 'Public' };
 
 export function describe(entry: AuditEntry): Activity {
   const before = record(entry.old_value);
@@ -120,6 +126,17 @@ export function describe(entry: AuditEntry): Activity {
 
     case 'host.delete':
       return { kind: 'site-removed', sentence: ['deleted', { site: target }], details: [] };
+
+    // A name held from the service this gateway replaced, taken back or given up.
+    case 'host.claim':
+      return {
+        kind: 'site-added',
+        sentence: ['took back', { site: target }],
+        details: nsiteDetail('Serves', after.address),
+      };
+
+    case 'claim.delete':
+      return { kind: 'site-removed', sentence: ['gave up', { site: target }], details: [] };
 
     case 'host.update':
       return siteUpdate(target, before, after);
@@ -159,6 +176,9 @@ export function describe(entry: AuditEntry): Activity {
         details: [],
       };
     }
+
+    case 'user.register':
+      return { kind: 'person-added', sentence: ['signed up as a', { strong: 'Public' }, 'account'], details: [] };
 
     case 'user.update': {
       const role = ROLES[String(after.role)] ?? String(after.role);

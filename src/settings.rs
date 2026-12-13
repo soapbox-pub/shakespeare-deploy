@@ -106,6 +106,20 @@ settings! {
     contact_npub: String,
     /// Whether the sites this gateway serves are listed publicly.
     public_site_list: bool,
+    /// Whether a stranger who signs a request is enrolled on the spot, as a
+    /// public account.
+    public_registration: bool,
+    /// Hosts one public account may hold at once.
+    public_host_quota: i64,
+    /// Hosts one public account may create per hour.
+    public_host_limit_per_pubkey: i64,
+    /// Hosts all public accounts together may create per hour.
+    public_host_limit_total: i64,
+    /// Public accounts created per hour.
+    registration_limit_total: i64,
+    /// Names a public account may not take, because they belong to running
+    /// the domain rather than to a site on it.
+    reserved_labels: Vec<String>,
     /// Whether every site also gets a Tor onion address.
     tor_enabled: bool,
     /// The IANA time zone analytics are reported in.
@@ -154,6 +168,17 @@ impl Default for SettingsValues {
             acme_email: String::new(),
             contact_npub: String::new(),
             public_site_list: false,
+            public_registration: false,
+            public_host_quota: 25,
+            public_host_limit_per_pubkey: 10,
+            public_host_limit_total: 200,
+            registration_limit_total: 100,
+            reserved_labels: [
+                "_dmarc", "admin", "api", "autoconfig", "autodiscover", "blossom", "cdn", "ftp", "imap", "localhost", "mail", "mx", "npanel",
+                "ns1", "ns2", "ns3", "ns4", "relay", "smtp", "status", "www",
+            ]
+            .map(String::from)
+            .to_vec(),
             tor_enabled: false,
             analytics_timezone: "UTC".into(),
             link_preview_crawler_pattern: crate::link_previews::DEFAULT_CRAWLER_PATTERN.into(),
@@ -279,6 +304,11 @@ impl Settings {
         if changed.is_empty() {
             return Ok(Vec::new());
         }
+        // Empty, the list means any hostname at all, which for a stranger is
+        // any domain on the internet.
+        if next.public_registration && next.allowed_host_suffixes.is_empty() {
+            return Err("Add the domains strangers may take names under to Allowed domains before opening registration to the public.".into());
+        }
 
         let now = crate::util::now();
         let actor = actor.to_string();
@@ -338,6 +368,18 @@ fn validate(key: &str, value: &Value) -> Result<Value, String> {
         "deploy_attempts" => integer(value, 1, 10),
         "resync_interval" => integer(value, 60, 86_400),
         "max_subscription_relays" => integer(value, 1, 500),
+        "public_registration" => boolean(value),
+        "public_host_quota" => integer(value, 1, 10_000),
+        "public_host_limit_per_pubkey" => integer(value, 1, 10_000),
+        "public_host_limit_total" => integer(value, 1, 100_000),
+        "registration_limit_total" => integer(value, 1, 100_000),
+        "reserved_labels" => {
+            let labels = strings(value, |s| crate::public::reserved_label(s.trim()))?;
+            if labels.len() > 500 {
+                return Err("List at most 500 reserved names.".into());
+            }
+            Ok(labels.into())
+        }
         "keep_versions" => integer(value, 0, 1000),
         "dns_targets" => {
             let targets = strings(value, |s| dns_target(s.trim()))?;

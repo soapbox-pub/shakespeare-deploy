@@ -10,9 +10,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton';
 import { useCreateUser, useDeleteUser, useMe, useUpdateUser, useUsers } from '@/hooks/useNpanel';
 import { useToast } from '@/hooks/useToast';
+import type { Role } from '@/lib/api-types';
 import { shorten } from '@/lib/format';
-
-type Role = 'admin' | 'staff';
 
 /** Who can sign in, and with what role. Admin only. */
 export function UsersPage() {
@@ -75,7 +74,7 @@ export function UsersPage() {
       {users.isLoading ? (
         <Skeleton className="h-40 w-full rounded-xl" />
       ) : (
-        <Section title="Everyone" footer="Admins manage everything. Staff see only the sites granted to them.">
+        <Section title="Everyone" footer="Admins manage everything. Staff see only the sites granted to them. Public accounts enrolled themselves, and can only hold sites of their own.">
           {users.data?.map((user) => (
             <Row
               key={user.pubkey}
@@ -83,7 +82,7 @@ export function UsersPage() {
               description={
                 <>
                   <span className="font-mono">{shorten(user.npub)}</span>
-                  {user.role === 'staff' &&
+                  {user.role !== 'admin' &&
                     ` · ${user.hostnames.length} ${user.hostnames.length === 1 ? 'site' : 'sites'}`}
                 </>
               }
@@ -122,6 +121,7 @@ function RoleSelect({ value, onChange, label }: { value: Role; onChange(value: R
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
+        <SelectItem value="public">Public</SelectItem>
         <SelectItem value="staff">Staff</SelectItem>
         <SelectItem value="admin">Admin</SelectItem>
       </SelectContent>

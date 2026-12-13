@@ -12,7 +12,7 @@ import { PageHeader } from '@/components/PageHeader';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useHost, useMe } from '@/hooks/useNpanel';
 import type { Host } from '@/lib/api-types';
-import { type SiteSectionId, findSiteSection } from '@/lib/site-sections';
+import { type SiteSectionId, findSiteSection, showsSection } from '@/lib/site-sections';
 import NotFound from '@/pages/NotFound';
 
 /** One page of a site's settings, opened from the list on the site's own page. */
@@ -25,7 +25,7 @@ export function HostSectionPage() {
   const name = host.data?.preview.title ?? params.hostname ?? '';
   useSeoMeta({ title: section ? `${section.label} — ${name} — npanel` : 'npanel' });
 
-  if (!section || (section.adminOnly && me.data?.role !== 'admin')) return <NotFound />;
+  if (!section || !showsSection(section, me.data?.role)) return <NotFound />;
 
   const back = { to: `/hosts/${params.hostname}`, label: name };
 

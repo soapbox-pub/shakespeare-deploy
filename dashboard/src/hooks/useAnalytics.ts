@@ -2,6 +2,7 @@ import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-qu
 
 import { useApi } from '@/hooks/useApi';
 import { useCurrentUser } from '@/hooks/useCurrentUser';
+import { useMe } from '@/hooks/useNpanel';
 import { useServer } from '@/hooks/useServer';
 import type { StatsQueryBody } from '@/lib/analytics/query';
 
@@ -37,11 +38,13 @@ export function useStats(hostname: string, body: StatsQueryBody, options: { live
 /** Every site's last 24 hours, for the list of sites. Refreshed as often as the list. */
 export function useSparklines() {
   const api = useApi();
+  const me = useMe();
 
   return useQuery({
     queryKey: useKey('sparklines'),
     queryFn: async () => (await api!.sparklines()).sparklines,
-    enabled: !!api,
+    // Not a public account's to ask for.
+    enabled: !!api && !!me.data && me.data.role !== 'public',
     refetchInterval: 60_000,
     retry: false,
   });

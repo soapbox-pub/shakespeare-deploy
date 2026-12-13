@@ -1,5 +1,6 @@
 import { AtSign, Boxes, Braces, FolderOpen, History, KeyRound, type LucideIcon, Search, Server, Shield } from 'lucide-react';
 
+import type { Role } from '@/lib/api-types';
 import type { TileColor } from '@/lib/tile-colors';
 
 export type SiteSectionId = 'nsite' | 'serving' | 'privacy' | 'seo' | 'access' | 'versions' | 'files' | 'nip05' | 'env';
@@ -10,6 +11,8 @@ export interface SiteSection {
   icon: LucideIcon;
   color: TileColor;
   adminOnly?: boolean;
+  /** Speaks for the domain, so not for a public account. */
+  staffOnly?: boolean;
 }
 
 /**
@@ -27,10 +30,17 @@ export const SITE_SECTIONS: SiteSection[][] = [
   [
     { id: 'versions', label: 'Versions', icon: History, color: 'orange' },
     { id: 'files', label: 'Files', icon: FolderOpen, color: 'gray' },
-    { id: 'nip05', label: 'NIP-05', icon: AtSign, color: 'teal' },
-    { id: 'env', label: 'Environment', icon: Braces, color: 'pink' },
+    { id: 'nip05', label: 'NIP-05', icon: AtSign, color: 'teal', staffOnly: true },
+    { id: 'env', label: 'Environment', icon: Braces, color: 'pink', staffOnly: true },
   ],
 ];
+
+/** Whether someone with this role sees a section at all. */
+export function showsSection(section: SiteSection, role: Role | undefined): boolean {
+  if (section.adminOnly) return role === 'admin';
+  if (section.staffOnly) return role !== 'public';
+  return true;
+}
 
 export function findSiteSection(id: string | undefined): SiteSection | undefined {
   return SITE_SECTIONS.flat().find((section) => section.id === id);

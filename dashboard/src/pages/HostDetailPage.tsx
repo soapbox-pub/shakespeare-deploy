@@ -33,9 +33,9 @@ import { useSparklines } from '@/hooks/useAnalytics';
 import { useErrorsSummary } from '@/hooks/useErrors';
 import { useDeleteHost, useHost, useMe, useSyncHost } from '@/hooks/useNpanel';
 import { useToast } from '@/hooks/useToast';
-import type { Host } from '@/lib/api-types';
+import type { Host, Role } from '@/lib/api-types';
 import { compactNumber, timeAgo } from '@/lib/format';
-import { SITE_SECTIONS, type SiteSectionId } from '@/lib/site-sections';
+import { SITE_SECTIONS, type SiteSectionId, showsSection } from '@/lib/site-sections';
 import { cn } from '@/lib/utils';
 
 const BACK = { to: '/', label: 'Sites' };
@@ -144,12 +144,15 @@ export function HostDetailPage() {
         </p>
       )}
 
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[2fr_1fr]">
-        <Visitors host={data} />
-        <Errors host={data} />
-      </div>
+      {/* A public account has neither to look at. */}
+      {me.data?.role !== 'public' && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[2fr_1fr]">
+          <Visitors host={data} />
+          <Errors host={data} />
+        </div>
+      )}
 
-      <SiteMenu host={data} admin={me.data?.role === 'admin'} />
+      <SiteMenu host={data} role={me.data?.role} />
 
       <DeleteSite hostname={data.hostname} />
     </div>
@@ -263,13 +266,13 @@ function Errors({ host }: { host: Host }) {
 }
 
 /** Every page of the site's settings, as Settings lists its panes. */
-function SiteMenu({ host, admin }: { host: Host; admin: boolean }) {
+function SiteMenu({ host, role }: { host: Host; role: Role | undefined }) {
   return (
     <div className="space-y-6">
       {SITE_SECTIONS.map((group) => (
         <Section key={group[0].id}>
           {group
-            .filter((section) => admin || !section.adminOnly)
+            .filter((section) => showsSection(section, role))
             .map((section) => (
               <LinkRow
                 key={section.id}

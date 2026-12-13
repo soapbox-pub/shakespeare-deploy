@@ -159,12 +159,16 @@ impl FromSql for DeployStatus {
     }
 }
 
-/// What a user may do: admins everything, staff only the hosts granted them.
+/// What a user may do: admins everything, staff only the hosts granted them,
+/// and a public account — one that enrolled itself, on a gateway open to the
+/// public — only the few things about its own hosts that speak for nobody
+/// else (see `src/public.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     Admin,
     Staff,
+    Public,
 }
 
 impl Role {
@@ -172,6 +176,7 @@ impl Role {
         match self {
             Role::Admin => "admin",
             Role::Staff => "staff",
+            Role::Public => "public",
         }
     }
 }
@@ -187,6 +192,7 @@ impl FromSql for Role {
         match value.as_str()? {
             "admin" => Ok(Role::Admin),
             "staff" => Ok(Role::Staff),
+            "public" => Ok(Role::Public),
             other => Err(FromSqlError::Other(format!("unknown role {other}").into())),
         }
     }

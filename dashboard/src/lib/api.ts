@@ -22,6 +22,7 @@ import type {
   Nip05Name,
   NpanelUser,
   PublicSite,
+  Role,
   RefreshedLinkPreview,
   SiteCard,
   ServerStatus,
@@ -267,11 +268,11 @@ export class ApiClient {
     return this.request('GET', '/api/users');
   }
 
-  createUser(input: { pubkey: string; role: 'admin' | 'staff' }): Promise<unknown> {
+  createUser(input: { pubkey: string; role: Role }): Promise<unknown> {
     return this.request('POST', '/api/users', input);
   }
 
-  updateUser(pubkey: string, role: 'admin' | 'staff'): Promise<unknown> {
+  updateUser(pubkey: string, role: Role): Promise<unknown> {
     return this.request('PATCH', `/api/users/${pubkey}`, { role });
   }
 

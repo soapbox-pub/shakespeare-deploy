@@ -2,6 +2,7 @@ import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClie
 
 import { useApi } from '@/hooks/useApi';
 import { useCurrentUser } from '@/hooks/useCurrentUser';
+import { useMe } from '@/hooks/useNpanel';
 import { useServer } from '@/hooks/useServer';
 import type { IssueStatus } from '@/lib/api-types';
 
@@ -17,11 +18,13 @@ function useKey(...parts: unknown[]) {
 /** Every site's unresolved issues and last day's reports, for the list of sites. */
 export function useErrorsSummary() {
   const api = useApi();
+  const me = useMe();
 
   return useQuery({
     queryKey: useKey('summary'),
     queryFn: () => api!.errorsSummary(),
-    enabled: !!api,
+    // Not a public account's to ask for.
+    enabled: !!api && !!me.data && me.data.role !== 'public',
     refetchInterval: 60_000,
     retry: false,
   });

@@ -57,6 +57,9 @@ use crate::tor::TorService;
 use crate::tunnel::gateway::{Pending, Tunnels, Waiting};
 use crate::tunnel::{CONNECT_PATH, REQUEST_PATH, STATUS_PATH, TARGET_HEADER};
 
+mod public;
+use public::Member;
+
 /// Largest request body the API accepts. Bodies are read before the caller is
 /// known — NIP-98 hashes the payload — so anyone able to sign an event could
 /// otherwise make npanel buffer an arbitrarily large request.
@@ -103,6 +106,8 @@ pub enum ApiError {
     /// A signature that doesn't check out.
     Unauthorized(String),
     Forbidden(&'static str),
+    /// A `403` whose sentence says how far over a limit the caller is.
+    Denied(String),
     NotFound(String),
     Conflict(String),
     /// Too much of something, too fast.
@@ -130,10 +135,15 @@ struct Failure(Arc<anyhow::Error>);
 impl IntoResponse for ApiError {
     fn into_response(self) -> Reply {
         let (status, message) = match &self {
-            ApiError::BadRequest(message) | ApiError::Unauthorized(message) | ApiError::NotFound(message) | ApiError::Conflict(message) => {
+            ApiError::BadRequest(message)
+            | ApiError::Unauthorized(message)
+            | ApiError::Denied(message)
+            | ApiError::NotFound(message)
+            | ApiError::Conflict(message) => {
                 let status = match self {
                     ApiError::BadRequest(_) => StatusCode::BAD_REQUEST,
                     ApiError::Unauthorized(_) => StatusCode::UNAUTHORIZED,
+                    ApiError::Denied(_) => StatusCode::FORBIDDEN,
                     ApiError::NotFound(_) => StatusCode::NOT_FOUND,
                     _ => StatusCode::CONFLICT,
                 };
@@ -177,12 +187,18 @@ impl AuthUser {
     }
 }
 
+/// Staff or an admin. A public account is refused here, so every route is
+/// closed to strangers unless its handler takes [`Member`] instead.
 impl<S: Send + Sync> FromRequestParts<S> for AuthUser {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
         // Only reachable on the private routes, which `authenticate` guards.
-        parts.extensions.get::<AuthUser>().cloned().ok_or_else(|| ApiError::Internal(anyhow::anyhow!("no authenticated user")))
+        let user = parts.extensions.get::<AuthUser>().cloned().ok_or_else(|| ApiError::Internal(anyhow::anyhow!("no authenticated user")))?;
+        if user.role == Role::Public {
+            return Err(ApiError::Forbidden("This gateway's operators keep that for their own sites."));
+        }
+        Ok(user)
     }
 }
 
@@ -216,12 +232,15 @@ impl RawBody {
 
 /// Everything the API answers, with its middleware.
 pub fn router(deps: Deps) -> Router {
+    // What strangers have spent this hour, on a gateway open to them.
+    let limits = Arc::new(crate::public::Limits::default());
     let public = Router::new()
         .route("/api/instance", get(instance))
         .route("/api/sites", get(sites))
         .route(STATUS_PATH, get(own_tunnel))
         .route(REQUEST_PATH, post(request_tunnel))
-        .route(CONNECT_PATH, get(connect_tunnel));
+        .route(CONNECT_PATH, get(connect_tunnel))
+        .route("/api/hosts/{hostname}/available", get(public::available));
 
     let private = Router::new()
         .route("/api/me", get(me))
@@ -258,9 +277,12 @@ pub fn router(deps: Deps) -> Router {
         .route("/api/tunnels", get(list_tunnels))
         .route("/api/tunnels/requests/{code}", get(get_tunnel_request).post(approve_tunnel).delete(deny_tunnel))
         .route("/api/tunnels/{hostname}", get(get_tunnel).patch(update_tunnel).delete(delete_tunnel))
+        .route("/api/claims", get(public::list_claims))
+        .route("/api/claims/{hostname}", post(public::claim).delete(public::delete_claim))
         // One store for every route: an event replayed on another route is
         // still a replay.
-        .route_layer(axum::middleware::from_fn_with_state((deps.clone(), Arc::new(SpentEvents::default())), authenticate));
+        .route_layer(axum::middleware::from_fn_with_state((deps.clone(), Arc::new(SpentEvents::default())), authenticate))
+        .layer(Extension(limits.clone()));
 
     public
         .merge(private)
@@ -314,6 +336,7 @@ async fn gate(State(deps): State<Deps>, request: Request, next: Next) -> Reply {
 /// request that changes something spends its event: see [`SpentEvents`].
 async fn authenticate(
     State((deps, spent)): State<(Deps, Arc<SpentEvents>)>,
+    Extension(limits): Extension<Arc<crate::public::Limits>>,
     Extension(body): Extension<RawBody>,
     request: Request,
     next: Next,
@@ -343,11 +366,23 @@ async fn authenticate(
                 .optional()?)
         })
         .await;
+    // A stranger on a gateway open to the public is enrolled by this very
+    // request; anywhere else they are refused.
+    let user = match user {
+        Ok(Some(user)) => Ok(Some(user)),
+        Ok(None) => public::register(&deps, &limits, event.pubkey.clone()).await,
+        Err(e) => Err(e),
+    };
     let user = match user {
         Ok(Some(user)) => user,
         Ok(None) => return ApiError::Forbidden("This account has no access to npanel. Ask an admin to add you.").into_response(),
         Err(e) => return ApiError::Internal(e).into_response(),
     };
+
+    let route = parts.extensions.get::<MatchedPath>().map(|p| p.as_str().to_string()).unwrap_or_default();
+    if user.role == Role::Public && !public::allowed(&parts.method, &route) {
+        return ApiError::Forbidden("This gateway's operators keep that for their own sites.").into_response();
+    }
 
     let writes = !matches!(parts.method, Method::GET | Method::HEAD);
     if writes && !spent.claim(&event, now) {
@@ -409,7 +444,7 @@ fn user_json(pubkey: &str, role: Role) -> Value {
     json!({ "pubkey": pubkey, "npub": nip19::npub_encode(pubkey), "role": role })
 }
 
-async fn me(user: AuthUser) -> ApiResult {
+async fn me(Member(user): Member) -> ApiResult {
     ok(user_json(&user.pubkey, user.role))
 }
 
@@ -423,7 +458,7 @@ async fn dns(State(deps): State<Deps>) -> ApiResult {
 /// The dashboard parses most addresses itself; it asks here for a web page's,
 /// which only a request to the page can answer, and a browser can't read
 /// another origin's headers.
-async fn resolve_address(State(deps): State<Deps>, _: AuthUser, Query(query): Query<HashMap<String, String>>) -> ApiResult {
+async fn resolve_address(State(deps): State<Deps>, _: Member, Query(query): Query<HashMap<String, String>>) -> ApiResult {
     let input = query.get("address").ok_or_else(|| bad("Add the address to look up, as ?address=."))?;
     let address = deps.site_lookup.resolve(input).await.map_err(bad)?;
     ok(json!({ "address": address }))
@@ -622,7 +657,7 @@ const MAX_HOSTS_PAGE: i64 = 200;
 /// megabytes, every host's details read to make it, and the dashboard asks
 /// for it every few seconds. Unpaged when `limit` is absent, which is what
 /// dashboards built before paging, still published as nsites, ask for.
-async fn list_hosts(State(deps): State<Deps>, user: AuthUser, Query(query): Query<HashMap<String, String>>) -> ApiResult {
+async fn list_hosts(State(deps): State<Deps>, Member(user): Member, Query(query): Query<HashMap<String, String>>) -> ApiResult {
     let public = deps.settings.get().public_site_list;
     let page = query.contains_key("limit").then(|| (clamp(query.get("limit"), 50, 1, MAX_HOSTS_PAGE), clamp(query.get("offset"), 0, 0, i64::MAX)));
     let search = query.get("q").map(|q| q.trim().to_lowercase()).unwrap_or_default();
@@ -719,7 +754,12 @@ impl Flags {
     }
 }
 
-async fn create_host(State(deps): State<Deps>, user: AuthUser, Extension(body): Extension<RawBody>) -> ApiResult {
+async fn create_host(
+    State(deps): State<Deps>,
+    Member(user): Member,
+    Extension(limits): Extension<Arc<crate::public::Limits>>,
+    Extension(body): Extension<RawBody>,
+) -> ApiResult {
     #[derive(Deserialize)]
     struct NewHost {
         hostname: String,
@@ -729,11 +769,15 @@ async fn create_host(State(deps): State<Deps>, user: AuthUser, Extension(body): 
     }
     let NewHost { hostname, address, flags } = body.json("Expected a JSON body with hostname and address.")?;
 
-    let hostname = parse_hostname(&hostname, &deps.settings.get().allowed_host_suffixes).map_err(bad)?;
+    let hostname = public::parse_for(&user, &hostname, &deps.settings.get())?;
+    public::check_flags(&user, &flags)?;
     let address = deps.site_lookup.resolve(&address).await.map_err(bad)?;
     if hostname == deps.dashboard_host {
         return Err(ApiError::Conflict("That domain serves the dashboard itself.".into()));
     }
+    // Metered once the request is known to be one that could succeed. Asking
+    // whether a name is free costs nothing at `/available`.
+    public::check_quota(&deps, &limits, &user).await?;
 
     // Off unless asked for, or on unless asked otherwise, flag by flag. A new
     // host is always enabled.
@@ -753,7 +797,14 @@ async fn create_host(State(deps): State<Deps>, user: AuthUser, Extension(body): 
         .db
         .call(move |conn| {
             let now = crate::util::now();
-            let tx = conn.transaction()?;
+            // Immediate, since it reads before it writes: a deferred one whose
+            // read went stale while the deploy runtime wrote can't then write.
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            // A name held for whoever had it before this gateway isn't free,
+            // though no host serves it.
+            if let Some(owner) = public::held_for(&tx, &name)? {
+                return Ok(Err(owner));
+            }
             let inserted = tx.execute(
                 "INSERT INTO hosts (hostname, pubkey, kind, identifier, pinned_event_id, enabled, hidden, redirect_www, spa, csp, seo,
                    merge_deployments, analytics, analytics_script, link_previews, errors, created_by, created_at, updated_at)
@@ -761,7 +812,7 @@ async fn create_host(State(deps): State<Deps>, user: AuthUser, Extension(body): 
                 params![name, addr.pubkey, addr.kind, addr.identifier, hidden, redirect_www, spa, csp, seo, merge, analytics, analytics_script, link_previews, errors, u.pubkey, now, now],
             );
             match inserted {
-                Err(error) if is_unique_violation(&error) => return Ok(None),
+                Err(error) if is_unique_violation(&error) => return Ok(Ok(None)),
                 inserted => inserted?,
             };
             let id = tx.last_insert_rowid();
@@ -772,11 +823,13 @@ async fn create_host(State(deps): State<Deps>, user: AuthUser, Extension(body): 
             }
             audit(&tx, &u.pubkey, "host.create", Some(&name), None, Some(&json!({ "hostname": name, "address": site_key(&addr) })))?;
             tx.commit()?;
-            Ok(host_by_id(conn, id)?)
+            Ok(Ok(host_by_id(conn, id)?))
         })
         .await?;
-    let Some(host) = created else {
-        return Err(ApiError::Conflict(format!("{hostname} is already configured.")));
+    let host = match created {
+        Ok(Some(host)) => host,
+        Ok(None) => return Err(ApiError::Conflict(format!("{hostname} is already configured."))),
+        Err(owner) => return Err(public::held(&hostname, &owner, &user)),
     };
 
     deps.log.info("host_created", fields! { "hostname" => hostname.as_str(), "pubkey" => address.pubkey.as_str(), "actor" => user.pubkey.as_str() });
@@ -800,7 +853,7 @@ async fn create_host(State(deps): State<Deps>, user: AuthUser, Extension(body): 
     Ok(json_reply(StatusCode::CREATED, json!({ "host": serialize_host(&deps, host).await? })))
 }
 
-async fn get_host(State(deps): State<Deps>, user: AuthUser, Path(hostname): Path<String>) -> ApiResult {
+async fn get_host(State(deps): State<Deps>, Member(user): Member, Path(hostname): Path<String>) -> ApiResult {
     let host = accessible_host(&deps, &user, &hostname).await?;
     ok(json!({ "host": serialize_host(&deps, host).await? }))
 }
@@ -808,7 +861,7 @@ async fn get_host(State(deps): State<Deps>, user: AuthUser, Path(hostname): Path
 /// One column of a host to change, as SQLite will store it.
 type Change = (&'static str, rusqlite::types::Value);
 
-async fn update_host(State(deps): State<Deps>, user: AuthUser, Extension(body): Extension<RawBody>, Path(hostname): Path<String>) -> ApiResult {
+async fn update_host(State(deps): State<Deps>, Member(user): Member, Extension(body): Extension<RawBody>, Path(hostname): Path<String>) -> ApiResult {
     use rusqlite::types::Value as Sql;
 
     #[derive(Deserialize)]
@@ -825,13 +878,14 @@ async fn update_host(State(deps): State<Deps>, user: AuthUser, Extension(body): 
 
     let host = accessible_host(&deps, &user, &hostname).await?;
     let request: HostPatch = body.json("Expected a JSON body.")?;
+    public::check_flags(&user, &request.flags)?;
 
     // Changed columns, in the order the audit log's summary lists them.
     let mut patch: Vec<Change> = Vec::new();
     let mut renamed = None;
 
     if let Some(new_hostname) = &request.hostname {
-        let parsed = parse_hostname(new_hostname, &deps.settings.get().allowed_host_suffixes).map_err(bad)?;
+        let parsed = public::parse_for(&user, new_hostname, &deps.settings.get())?;
         if parsed == deps.dashboard_host {
             return Err(ApiError::Conflict("That domain serves the dashboard itself.".into()));
         }
@@ -885,15 +939,19 @@ async fn update_host(State(deps): State<Deps>, user: AuthUser, Extension(body): 
         after.insert(column.to_string(), value);
     }
 
-    let (h, p, actor) = (host.clone(), patch.clone(), user.pubkey.clone());
+    let (h, p, actor, new_name) = (host.clone(), patch.clone(), user.pubkey.clone(), renamed.clone());
     let updated = deps
         .db
         .call(move |conn| {
-            let tx = conn.transaction()?;
+            // Immediate, since it reads before it writes.
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if let Some(owner) = new_name.map(|name| public::held_for(&tx, &name)).transpose()?.flatten() {
+                return Ok(Err(Some(owner)));
+            }
             for (column, value) in &p {
                 match tx.execute(&format!("UPDATE hosts SET {column} = ? WHERE id = ?"), params![value, h.id]) {
                     // Renamed onto a hostname another host has.
-                    Err(error) if is_unique_violation(&error) => return Ok(Err(())),
+                    Err(error) if is_unique_violation(&error) => return Ok(Err(None)),
                     result => result?,
                 };
             }
@@ -906,7 +964,8 @@ async fn update_host(State(deps): State<Deps>, user: AuthUser, Extension(body): 
     let updated = match updated {
         Ok(Some(host)) => host,
         Ok(None) => return Err(ApiError::NotFound("Host not found.".into())),
-        Err(()) => return Err(ApiError::Conflict(format!("{} is already configured.", renamed.unwrap_or_default()))),
+        Err(None) => return Err(ApiError::Conflict(format!("{} is already configured.", renamed.unwrap_or_default()))),
+        Err(Some(owner)) => return Err(public::held(&renamed.unwrap_or_default(), &owner, &user)),
     };
 
     deps.log.info("host_updated", fields! { "hostname" => host.hostname.as_str(), "actor" => user.pubkey.as_str() });
@@ -938,7 +997,7 @@ async fn update_host(State(deps): State<Deps>, user: AuthUser, Extension(body): 
     ok(json!({ "host": serialize_host(&deps, updated).await? }))
 }
 
-async fn delete_host(State(deps): State<Deps>, user: AuthUser, Path(hostname): Path<String>) -> ApiResult {
+async fn delete_host(State(deps): State<Deps>, Member(user): Member, Path(hostname): Path<String>) -> ApiResult {
     let host = accessible_host(&deps, &user, &hostname).await?;
     let (h, actor) = (host.clone(), user.pubkey.clone());
     deps.db
@@ -971,7 +1030,7 @@ fn clamp(value: Option<&String>, default: i64, min: i64, max: i64) -> i64 {
         .clamp(min, max)
 }
 
-async fn versions(State(deps): State<Deps>, user: AuthUser, Path(hostname): Path<String>, Query(query): Query<HashMap<String, String>>) -> ApiResult {
+async fn versions(State(deps): State<Deps>, Member(user): Member, Path(hostname): Path<String>, Query(query): Query<HashMap<String, String>>) -> ApiResult {
     let host = accessible_host(&deps, &user, &hostname).await?;
     let limit = clamp(query.get("limit"), 50, 1, 200);
     let body = deps
@@ -1015,7 +1074,7 @@ async fn versions(State(deps): State<Deps>, user: AuthUser, Path(hostname): Path
     ok(body)
 }
 
-async fn version_log(State(deps): State<Deps>, user: AuthUser, Path((hostname, event_id)): Path<(String, String)>) -> ApiResult {
+async fn version_log(State(deps): State<Deps>, Member(user): Member, Path((hostname, event_id)): Path<(String, String)>) -> ApiResult {
     let host = accessible_host(&deps, &user, &hostname).await?;
     let body = deps
         .db
@@ -1042,7 +1101,7 @@ async fn version_log(State(deps): State<Deps>, user: AuthUser, Path((hostname, e
     body.map_or_else(|| Err(ApiError::NotFound("That version belongs to a different site.".into())), ok)
 }
 
-async fn files(State(deps): State<Deps>, user: AuthUser, Path(hostname): Path<String>, Query(query): Query<HashMap<String, String>>) -> ApiResult {
+async fn files(State(deps): State<Deps>, Member(user): Member, Path(hostname): Path<String>, Query(query): Query<HashMap<String, String>>) -> ApiResult {
     let host = accessible_host(&deps, &user, &hostname).await?;
     let requested = query.get("event_id").filter(|e| !e.is_empty()).cloned();
 
@@ -1113,7 +1172,7 @@ async fn files(State(deps): State<Deps>, user: AuthUser, Path(hostname): Path<St
     body.map_or_else(|| Err(ApiError::NotFound("No version to list.".into())), ok)
 }
 
-async fn sync(State(deps): State<Deps>, user: AuthUser, Path(hostname): Path<String>) -> ApiResult {
+async fn sync(State(deps): State<Deps>, Member(user): Member, Path(hostname): Path<String>) -> ApiResult {
     let host = accessible_host(&deps, &user, &hostname).await?;
     // Relay round trips take seconds; the dashboard polls the host for status.
     deps.deployments.sync_site(host.address());

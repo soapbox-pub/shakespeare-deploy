@@ -73,6 +73,12 @@ interface Draft {
   linkPreviewMaxEntries?: string;
   errorsRetentionDays?: string;
   tunnelMaxConnections?: string;
+  publicRegistration?: boolean;
+  publicHostQuota?: string;
+  publicHostLimitPerPubkey?: string;
+  publicHostLimitTotal?: string;
+  registrationLimitTotal?: string;
+  reservedLabels?: string;
 }
 
 /**
@@ -126,6 +132,12 @@ export function SettingsSectionPage() {
   const linkPreviewMaxEntries = draft.linkPreviewMaxEntries ?? String(current?.link_preview_max_entries ?? '');
   const errorsRetentionDays = draft.errorsRetentionDays ?? String(current?.errors_retention_days ?? '');
   const tunnelMaxConnections = draft.tunnelMaxConnections ?? String(current?.tunnel_max_connections ?? '');
+  const publicRegistration = draft.publicRegistration ?? current?.public_registration ?? false;
+  const publicHostQuota = draft.publicHostQuota ?? String(current?.public_host_quota ?? '');
+  const publicHostLimitPerPubkey = draft.publicHostLimitPerPubkey ?? String(current?.public_host_limit_per_pubkey ?? '');
+  const publicHostLimitTotal = draft.publicHostLimitTotal ?? String(current?.public_host_limit_total ?? '');
+  const registrationLimitTotal = draft.registrationLimitTotal ?? String(current?.registration_limit_total ?? '');
+  const reservedLabels = draft.reservedLabels ?? current?.reserved_labels.join('\n') ?? '';
 
   const save = async () => {
     try {
@@ -157,6 +169,12 @@ export function SettingsSectionPage() {
         // Left out for a server that predates it, which would refuse it.
         ...(current?.errors_retention_days === undefined ? {} : { errors_retention_days: Number(errorsRetentionDays) }),
         ...(current?.tunnel_max_connections === undefined ? {} : { tunnel_max_connections: Number(tunnelMaxConnections) }),
+        public_registration: publicRegistration,
+        public_host_quota: Number(publicHostQuota),
+        public_host_limit_per_pubkey: Number(publicHostLimitPerPubkey),
+        public_host_limit_total: Number(publicHostLimitTotal),
+        registration_limit_total: Number(registrationLimitTotal),
+        reserved_labels: lines(reservedLabels),
       });
 
       setDraft({});
@@ -240,6 +258,77 @@ export function SettingsSectionPage() {
             </p>
           </FieldRow>
         </Section>
+      )}
+
+      {section.id === 'public' && (
+        <>
+          <Section footer="Anyone who signs a request becomes a public account, with no other step. Public accounts can add sites one name deep under your allowed domains, and nothing else: no NIP-05 names, variables, analytics, error tracking or link previews.">
+            <ToggleRow
+              id="public-registration"
+              label="Open to the public"
+              description={
+                current?.allowed_host_suffixes.length
+                  ? `Names under ${current.allowed_host_suffixes.join(', ')}.`
+                  : 'Add your domains under Domains first.'
+              }
+              checked={publicRegistration}
+              onCheckedChange={(checked) => setDraft({ ...draft, publicRegistration: checked })}
+            />
+          </Section>
+          <Section footer="None of these stop someone who makes many keys. They bound mistakes and runaway apps; the activity log records every account and site.">
+            <NumberRow
+              id="public-host-quota"
+              label="Sites per account"
+              unit="sites"
+              min={1}
+              max={10000}
+              value={publicHostQuota}
+              onChange={(value) => setDraft({ ...draft, publicHostQuota: value })}
+            />
+            <NumberRow
+              id="public-host-limit-per-pubkey"
+              label="New sites per account"
+              unit="an hour"
+              min={1}
+              max={10000}
+              value={publicHostLimitPerPubkey}
+              onChange={(value) => setDraft({ ...draft, publicHostLimitPerPubkey: value })}
+            />
+            <NumberRow
+              id="public-host-limit-total"
+              label="New sites from everyone"
+              unit="an hour"
+              min={1}
+              max={100000}
+              value={publicHostLimitTotal}
+              onChange={(value) => setDraft({ ...draft, publicHostLimitTotal: value })}
+            />
+            <NumberRow
+              id="registration-limit-total"
+              label="New accounts"
+              unit="an hour"
+              min={1}
+              max={100000}
+              value={registrationLimitTotal}
+              onChange={(value) => setDraft({ ...draft, registrationLimitTotal: value })}
+            />
+          </Section>
+          <Section>
+            <FieldRow label="Reserved names" htmlFor="reserved-labels">
+              <Textarea
+                id="reserved-labels"
+                value={reservedLabels}
+                onChange={(event) => setDraft({ ...draft, reservedLabels: event.target.value })}
+                rows={6}
+                spellCheck={false}
+                className="font-mono text-sm"
+              />
+              <p className="text-xs text-muted-foreground">
+                Names public accounts can't take, like www and mail. One per line. Staff aren't held to them.
+              </p>
+            </FieldRow>
+          </Section>
+        </>
       )}
 
       {section.id === 'tunnels' && (

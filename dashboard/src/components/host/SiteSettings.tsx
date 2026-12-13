@@ -16,7 +16,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
-import { useUpdateHost } from '@/hooks/useNpanel';
+import { useIsPublic, useUpdateHost } from '@/hooks/useNpanel';
 import { useParsedAddress } from '@/hooks/useParsedAddress';
 import { useToast } from '@/hooks/useToast';
 import type { Host, HostPatch } from '@/lib/api-types';
@@ -137,6 +137,8 @@ export function ServingSettings({ host }: { host: Host }) {
 /** What the site may do in a visitor's browser, and what is known about its visitors. */
 export function PrivacySettings({ host }: { host: Host }) {
   const patch = usePatch(host.hostname);
+  // Collecting visits and errors is the gateway's to spend, not a stranger's.
+  const isPublic = useIsPublic();
 
   return (
     <div className="space-y-8">
@@ -159,6 +161,7 @@ export function PrivacySettings({ host }: { host: Host }) {
         />
       </Section>
 
+      {!isPublic && (
       <Section>
         <ToggleRow
           id="analytics"
@@ -188,7 +191,9 @@ export function PrivacySettings({ host }: { host: Host }) {
           />
         )}
       </Section>
+      )}
 
+      {!isPublic && (
       <Section footer="Publish your scripts' source maps beside them and stack traces show your original code.">
         <ToggleRow
           id="errors"
@@ -200,6 +205,7 @@ export function PrivacySettings({ host }: { host: Host }) {
           }
         />
       </Section>
+      )}
     </div>
   );
 }
@@ -207,6 +213,8 @@ export function PrivacySettings({ host }: { host: Host }) {
 /** How the site is found: by search engines, by crawlers making link previews, and on the site list. */
 export function SeoSettings({ host }: { host: Host }) {
   const patch = usePatch(host.hostname);
+  // Running a site's script for crawlers is the gateway's to spend.
+  const isPublic = useIsPublic();
 
   return (
     <div className="space-y-8">
@@ -218,6 +226,7 @@ export function SeoSettings({ host }: { host: Host }) {
           checked={host.seo}
           onCheckedChange={(seo) => patch({ seo }, seo ? 'Search engine defaults on' : 'Search engine defaults off')}
         />
+        {!isPublic && (
         <ToggleRow
           id="link-previews"
           label="Link previews from the site's script"
@@ -227,6 +236,7 @@ export function SeoSettings({ host }: { host: Host }) {
             patch({ link_previews }, link_previews ? 'Link previews on' : 'Link previews off')
           }
         />
+        )}
       </Section>
 
       <Section>

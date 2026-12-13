@@ -33,6 +33,7 @@ mod nostr;
 mod nsite_address;
 mod prune;
 mod psl;
+mod public;
 mod rate_limit;
 mod scripts;
 mod send_file;
